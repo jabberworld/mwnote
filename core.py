@@ -1,6 +1,7 @@
 """Диалоги и команды mwnote, не зависящие от XMPP."""
 
 import asyncio
+import re
 import time
 
 from slixmpp import JID
@@ -13,6 +14,7 @@ from notes import (NoteAlreadyDeletedError, NoteEmptyError, NoteIndexError,
 STATE_TTL = 600
 ROOM_COMMANDS = {'help', '?', 'switch', 'list', 'list-full', '+', '-',
                  'status'}
+EDIT_RE = re.compile(r'^(\d+)\s*([=+])\s*(.*)$', re.DOTALL)
 ROOM_STATES = {'switch_page', 'note_add', 'note_delete'}
 CANCEL_WORDS = {'0', 'отмена', 'cancel', 'выход', 'exit', 'quit'}
 
@@ -74,7 +76,7 @@ class MwnoteCore:
                 return await handler(scope, user, state, text, room=True)
             self.states.pop(scope, None)
         command = text.split(None, 1)[0].lower()
-        if command not in ROOM_COMMANDS:
+        if command not in ROOM_COMMANDS and self._parse_edit(text) is None:
             return texts.MUC_ONLY
         return await self._dispatch(scope, user, text, room=True)
 
@@ -99,7 +101,20 @@ class MwnoteCore:
         self.states[scope] = state
         return state
 
+    @staticmethod
+    def _parse_edit(text):
+        match = EDIT_RE.match((text or '').strip())
+        if match is None:
+            return None
+        return (int(match.group(1)), match.group(2) == '+',
+                match.group(3).strip())
+
     async def _dispatch(self, scope, user, text, room):
+        edit = self._parse_edit(text)
+        if edit is not None:
+            number, append, value = edit
+            return await self._edit_note(
+                scope, number, value, user, append=append)
         command, _, rest = text.partition(' ')
         command = command.lower()
         rest = rest.strip()
@@ -454,6 +469,32 @@ class MwnoteCore:
             lines.append('%d. %s' % (item.number, item.text))
         lines.append(texts.ASK_DELETE_NOTE)
         return '\n'.join(lines)
+
+    async def _edit_note(self, scope, number, note, user,
+                         append=False):
+        page = await self._current_page(scope)
+        if page is None:
+            return texts.PAGE_NOT_SELECTED
+        try:
+            service = await self._wiki_service()
+            page_title, number, value, changed = await service.edit_note(
+                page, number, note, self._actor(user), append=append)
+        except WikiNotConfigured:
+            return texts.WIKI_NOT_CONFIGURED
+        except NoteEmptyError:
+            return texts.NOTE_EMPTY
+        except NoteAlreadyDeletedError as exc:
+            return texts.NOTE_EDIT_DELETED % exc.number
+        except NoteIndexError as exc:
+            return texts.NOTE_BAD_NUMBER % (exc.number, exc.count)
+        except MediaWikiError as exc:
+            return texts.WIKI_ERROR % exc
+        self.storage.set_page(scope, page_title)
+        if not changed:
+            return texts.NOTE_UNCHANGED % number
+        if append:
+            return texts.NOTE_APPENDED % (number, value)
+        return texts.NOTE_EDITED % (number, value)
 
     async def _delete_note(self, scope, number, user):
         page = await self._current_page(scope)

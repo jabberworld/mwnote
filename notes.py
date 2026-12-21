@@ -7,7 +7,9 @@ from mediawiki import MediaWikiError
 
 NOTE_RE = re.compile(r'^[ \t]*#(?!#)[ \t]*(.*?)[ \t]*$')
 DELETED_RE = re.compile(r'^<s>(.*)</s>$', re.IGNORECASE | re.DOTALL)
-ADDED_RE = re.compile(r'\(добавлено (.*)\)$')
+META_RE = re.compile(
+    r' \(((?:добавлено|изменено|удалено) .*)\)$', re.DOTALL)
+EDITOR_RE = re.compile(r'(^|, )изменено [^,)]*(?=, |$)')
 NEW_PAGE_TEXT = '<!-- mwnote: страница заметок -->\n'
 
 
@@ -76,6 +78,13 @@ def make_summary(action, actor=None):
     return 'mwnote: %s' % action
 
 
+def split_attribution(text):
+    match = META_RE.search(text)
+    if match is None:
+        return text, ''
+    return text[:match.start()], match.group(0)
+
+
 def add_attribution(text, actor):
     actor = normalize_actor(actor)
     if not actor:
@@ -83,16 +92,31 @@ def add_attribution(text, actor):
     return '%s (добавлено %s)' % (text, actor)
 
 
+def edit_attribution(text, actor):
+    actor = normalize_actor(actor)
+    if not actor:
+        return text
+    body, suffix = split_attribution(text)
+    if not suffix:
+        return '%s (изменено %s)' % (body, actor)
+    inner = suffix[2:-1]
+    new_inner, count = EDITOR_RE.subn(
+        lambda match: '%sизменено %s' % (match.group(1), actor),
+        inner, count=1)
+    if count == 0:
+        new_inner = '%s, изменено %s' % (inner, actor)
+    return '%s (%s)' % (body, new_inner)
+
+
 def delete_attribution(text, actor):
     actor = normalize_actor(actor)
     if not actor:
         return text
-    match = ADDED_RE.search(text)
-    if match is not None:
-        return '%s(добавлено %s, удалено %s)%s' % (
-            text[:match.start()], match.group(1), actor,
-            text[match.end():])
-    return '%s (удалено %s)' % (text, actor)
+    body, suffix = split_attribution(text)
+    if not suffix:
+        return '%s (удалено %s)' % (body, actor)
+    inner = suffix[2:-1]
+    return '%s (%s, удалено %s)' % (body, inner, actor)
 
 
 def _split(text):
@@ -132,6 +156,30 @@ def _delete_line(text, number, actor=None):
     deleted_text = delete_attribution(item.text, actor)
     lines[item.line_index] = '%s<s>%s</s>' % (indent, deleted_text)
     return _join(lines), item.text
+
+
+def _edit_line(text, number, value, actor=None, append=False):
+    items = parse_items(text)
+    if not 1 <= number <= len(items):
+        raise NoteIndexError(number, len(items))
+    item = items[number - 1]
+    if item.deleted:
+        raise NoteAlreadyDeletedError(number)
+    body, suffix = split_attribution(item.text)
+    if append and body:
+        new_body = '%s %s' % (body, value)
+    else:
+        new_body = value
+    new_full = edit_attribution(new_body + suffix, actor)
+    changed = new_full != item.text
+    if not changed:
+        return text, (number, new_body, False)
+    lines = _split(text)
+    line = lines[item.line_index]
+    match = NOTE_RE.match(line)
+    indent = line[:match.start(1)]
+    lines[item.line_index] = '%s%s' % (indent, new_full)
+    return _join(lines), (number, new_body, True)
 
 
 class NoteService:
@@ -208,3 +256,14 @@ class NoteService:
             title, lambda current: _delete_line(current, number, actor),
             actor=actor, action='удаление заметки')
         return page_title, number, deleted
+
+    async def edit_note(self, title, number, text, actor=None,
+                        append=False):
+        value = normalize_note(text)
+        page_title, result = await self._mutate(
+            title,
+            lambda current: _edit_line(
+                current, number, value, actor, append),
+            actor=actor, action='изменение заметки')
+        number, new_body, changed = result
+        return page_title, number, new_body, changed

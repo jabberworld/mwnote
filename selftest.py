@@ -22,8 +22,8 @@ from bot import MwnoteBot, match_addressed, split_chunks
 from config import Config
 from core import MwnoteCore
 from mediawiki import MediaWikiClient, MediaWikiError
-from notes import (NoteAlreadyDeletedError, NoteService, make_summary,
-                   parse_items)
+from notes import (NoteAlreadyDeletedError, NoteEmptyError, NoteIndexError,
+                   NoteService, make_summary, parse_items)
 from storage import Storage
 import texts
 
@@ -390,6 +390,91 @@ async def test_notes_and_mediawiki(tmp, server):
               (2, 'тестовая строка (добавлено rain name, '
                   'удалено rain2)', True)], full)
 
+    server.state.pages['Edit'] = {
+        'title': 'Edit',
+        'text': ('# строка (добавлено rain)\n'
+                 '# старая строка\n'
+                 '  # с отступом (добавлено rain)\n'),
+        'timestamp': '2026-01-01T00:00:20Z',
+    }
+    _, number, value, changed = await service.edit_note(
+        'Edit', 1, 'новая строка', actor='rain2')
+    check('notes: edit replace result',
+          (number, value, changed) == (1, 'новая строка', True))
+    text = server.state.pages['Edit']['text']
+    check('notes: edit replace markup',
+          '# новая строка (добавлено rain, '
+          'изменено rain2)' in text, text)
+    check('notes: edit summary actor',
+          server.state.summaries[-1][1]
+          == 'mwnote: изменение заметки (rain2)',
+          server.state.summaries[-1])
+    _, number, value, changed = await service.edit_note(
+        'Edit', 1, 'дополнение', actor='rain3', append=True)
+    check('notes: append result',
+          (number, value, changed)
+          == (1, 'новая строка дополнение', True))
+    text = server.state.pages['Edit']['text']
+    check('notes: append markup',
+          '# новая строка дополнение (добавлено rain, '
+          'изменено rain3)' in text, text)
+    check('notes: append replaces last editor',
+          'изменено rain2' not in text, text)
+    _, number, value, changed = await service.edit_note(
+        'Edit', 2, 'обновлённая старая', actor='rain2')
+    check('notes: edit old note result',
+          (number, value, changed)
+          == (2, 'обновлённая старая', True))
+    text = server.state.pages['Edit']['text']
+    check('notes: edit old note markup',
+          '# обновлённая старая (изменено rain2)' in text, text)
+    summary_count = len(server.state.summaries)
+    _, number, value, changed = await service.edit_note(
+        'Edit', 2, 'обновлённая старая', actor='rain2')
+    check('notes: edit unchanged',
+          changed is False
+          and len(server.state.summaries) == summary_count)
+    _, number, value, changed = await service.edit_note(
+        'Edit', 2, 'обновлённая старая', actor='rain3')
+    check('notes: edit same text new editor', changed is True)
+    text = server.state.pages['Edit']['text']
+    check('notes: edit same text updates editor',
+          '# обновлённая старая (изменено rain3)' in text, text)
+    _, number, value, changed = await service.edit_note(
+        'Edit', 3, 'с новым отступом', actor='rain2')
+    text = server.state.pages['Edit']['text']
+    check('notes: edit preserves indent',
+          '\n  # с новым отступом (добавлено rain, '
+          'изменено rain2)\n' in text, text)
+    try:
+        await service.edit_note('Edit', 1, '   ', actor='rain2')
+        empty_rejected = False
+    except NoteEmptyError:
+        empty_rejected = True
+    check('notes: edit empty rejected', empty_rejected)
+    try:
+        await service.edit_note('Edit', 99, 'нет', actor='rain2')
+        missing_rejected = False
+    except NoteIndexError:
+        missing_rejected = True
+    check('notes: edit missing rejected', missing_rejected)
+    await service.delete_note('Edit', 1, actor='rain4')
+    text = server.state.pages['Edit']['text']
+    check('notes: delete after edit markup',
+          '# <s>новая строка дополнение (добавлено rain, '
+          'изменено rain3, удалено rain4)</s>' in text, text)
+    try:
+        await service.edit_note('Edit', 1, 'нельзя', actor='rain2')
+        deleted_edit_rejected = False
+    except NoteAlreadyDeletedError as exc:
+        deleted_edit_rejected = exc.number == 1
+    check('notes: edit deleted rejected', deleted_edit_rejected)
+    await service.delete_note('Edit', 2, actor='rain4')
+    text = server.state.pages['Edit']['text']
+    check('notes: delete edited old note markup',
+          '# <s>обновлённая старая '
+          '(изменено rain3, удалено rain4)</s>' in text, text)
+
 
 async def test_core_dialogs(tmp, cfg, storage, server):
     async def join_room(room, nick):
@@ -473,6 +558,30 @@ async def test_core_dialogs(tmp, cfg, storage, server):
           '2. [удалён] Убрать в доме '
           '(добавлено admin, удалено admin)' in answer, answer)
 
+    answer = await core.handle_direct(user, '1 = Купить продукты')
+    check('core: edit direct replace',
+          answer == texts.NOTE_EDITED % (1, 'Купить продукты'), answer)
+    check('core: edit direct summary',
+          server.state.summaries[-1][1]
+          == 'mwnote: изменение заметки (admin)',
+          server.state.summaries[-1])
+    answer = await core.handle_direct(user, '1 + срочно')
+    check('core: edit direct append',
+          answer == texts.NOTE_APPENDED % (
+              1, 'Купить продукты срочно'), answer)
+    answer = await core.handle_direct(user, '1=Купить продукты срочно')
+    check('core: edit direct unchanged',
+          answer == texts.NOTE_UNCHANGED % 1, answer)
+    answer = await core.handle_direct(user, '2 = Нельзя')
+    check('core: edit direct deleted',
+          answer == texts.NOTE_EDIT_DELETED % 2, answer)
+    answer = await core.handle_direct(user, '1 =')
+    check('core: edit direct empty', answer == texts.NOTE_EMPTY, answer)
+    answer = await core.handle_direct(user, 'list')
+    check('core: list after edit',
+          '1. Купить продукты срочно '
+          '(добавлено admin, изменено admin)' in answer, answer)
+
     answer = await core.handle_direct(user, 'add')
     check('core: add admin prompt', answer == texts.ASK_ADMIN_ADD, answer)
     answer = await core.handle_direct(user, 'second@example.com')
@@ -524,6 +633,7 @@ async def test_core_dialogs(tmp, cfg, storage, server):
     answer = await core.handle_room(room, room + '/admin', 'help')
     check('core: room help detailed',
           'status' in answer and 'list-full' in answer
+          and 'N = <текст>' in answer and 'N + <текст>' in answer
           and 'показать текущую страницу и адрес MediaWiki' in answer,
           answer)
     answer = await core.handle_room(room, room + '/admin', 'switch MUC page')
@@ -545,17 +655,40 @@ async def test_core_dialogs(tmp, cfg, storage, server):
           server.state.summaries[-1])
     answer = await core.handle_room(room, room + '/admin', 'list')
     check('core: room list', '1. Заметка в MUC' in answer, answer)
+    answer = await core.handle_room(
+        room, room + '/admin', '1 = Изменённая заметка')
+    check('core: room edit replace',
+          answer == texts.NOTE_EDITED % (
+              1, 'Изменённая заметка'), answer)
+    check('core: room edit summary',
+          server.state.summaries[-1][1]
+          == 'mwnote: изменение заметки (admin)',
+          server.state.summaries[-1])
+    answer = await core.handle_room(
+        room, room + '/admin', '1 + дополнение')
+    check('core: room append',
+          answer == texts.NOTE_APPENDED % (
+              1, 'Изменённая заметка дополнение'), answer)
+    answer = await core.handle_room(room, room + '/admin', 'list')
+    check('core: room list after edit',
+          '1. Изменённая заметка дополнение '
+          '(добавлено admin, изменено admin)' in answer, answer)
     answer = await core.handle_room(room, room + '/admin', '- 1')
     check('core: room delete', answer == texts.NOTE_DELETED % (
-        1, 'Заметка в MUC (добавлено admin)'), answer)
+        1, 'Изменённая заметка дополнение '
+           '(добавлено admin, изменено admin)'), answer)
     check('core: summary room delete',
           server.state.summaries[-1][1]
           == 'mwnote: удаление заметки (admin)',
           server.state.summaries[-1])
     answer = await core.handle_room(room, room + '/admin', 'list-full')
     check('core: room list-full',
-          '1. [удалён] Заметка в MUC '
-          '(добавлено admin, удалено admin)' in answer, answer)
+          '1. [удалён] Изменённая заметка дополнение '
+          '(добавлено admin, изменено admin, удалено admin)'
+          in answer, answer)
+    answer = await core.handle_room(room, room + '/admin', '1 = нельзя')
+    check('core: room edit deleted',
+          answer == texts.NOTE_EDIT_DELETED % 1, answer)
     answer = await core.handle_room(room, room + '/alice', 'switch')
     check('core: room switch prompt', answer == texts.ASK_SWITCH, answer)
     answer = await core.handle_room(room, room + '/bob', 'list')
