@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import xml.etree.ElementTree as ET
 
 from slixmpp import JID, ClientXMPP
 
@@ -14,6 +15,25 @@ ROLE_RANK = {'none': 0, 'visitor': 1, 'participant': 2, 'moderator': 3}
 AFFILIATION_MODERATORS = {'owner', 'admin'}
 CHUNK_LIMIT = 3000
 JOIN_TIMEOUT = 30
+MARKUP_NS = 'urn:xmpp:markup:0'
+
+
+def build_markup(spans):
+    if not spans:
+        return None
+    markup = ET.Element('{%s}markup' % MARKUP_NS)
+    for start, end in spans:
+        span = ET.SubElement(
+            markup, '{%s}span' % MARKUP_NS,
+            {'start': str(start), 'end': str(end)})
+        ET.SubElement(span, '{%s}strong' % MARKUP_NS)
+    return markup
+
+
+def attach_markup(message, spans):
+    markup = build_markup(spans)
+    if markup is not None:
+        message.xml.append(markup)
 
 
 class MwnoteBot(ClientXMPP):
@@ -266,12 +286,15 @@ class MwnoteBot(ClientXMPP):
 
     def _direct_reply(self, msg, text):
         chunks = split_chunks(text)
+        spans = texts.help_spans(text) if len(chunks) == 1 else ()
         for index, chunk in enumerate(chunks):
             if index == 0:
                 reply = msg.reply()
             else:
                 reply = self.make_message(mto=msg['from'], mtype='chat')
             reply['body'] = chunk
+            if spans:
+                attach_markup(reply, spans)
             if self.cfg.chat_markers:
                 reply['chat_state'] = 'active'
                 if index == 0:
@@ -279,8 +302,14 @@ class MwnoteBot(ClientXMPP):
             reply.send()
 
     def _send_groupchat(self, room, text):
-        for chunk in split_chunks(text):
-            self.send_message(mto=room, mbody=chunk, mtype='groupchat')
+        chunks = split_chunks(text)
+        spans = texts.help_spans(text) if len(chunks) == 1 else ()
+        for chunk in chunks:
+            reply = self.make_message(mto=room, mtype='groupchat')
+            reply['body'] = chunk
+            if spans:
+                attach_markup(reply, spans)
+            reply.send()
 
 
 def match_addressed(text, nick):

@@ -15,10 +15,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from slixmpp import JID, Presence
+from slixmpp import JID, Message, Presence
 
 import bot as bot_module
-from bot import MwnoteBot, match_addressed, split_chunks
+from bot import (MwnoteBot, attach_markup, build_markup, match_addressed,
+                 split_chunks)
 from config import Config
 from core import MwnoteCore
 from mediawiki import MediaWikiClient, MediaWikiError
@@ -772,6 +773,61 @@ async def test_bot_helpers(tmp, cfg, storage, server):
     chunks = split_chunks('x' * 7000, 3000)
     check('bot: chunking', len(chunks) >= 3 and all(
         len(chunk) <= 3000 for chunk in chunks), len(chunks))
+
+    direct_lines = texts.HELP_DIRECT.splitlines()
+    check('help: direct compact',
+          'help - эта справка' in direct_lines
+          and 'switch <страница>' not in direct_lines
+          and any(line.startswith('switch <страница> - ')
+                  for line in direct_lines))
+    muc_lines = texts.HELP_MUC.splitlines()
+    check('help: muc compact',
+          'help - эта справка' in muc_lines
+          and 'switch <страница>' not in muc_lines
+          and any(line.startswith('switch <страница> - ')
+                  for line in muc_lines))
+    direct_spans = texts.help_spans(texts.HELP_DIRECT)
+    check('help: direct spans',
+          [texts.HELP_DIRECT[start:end]
+           for start, end in direct_spans]
+          == [command for command, _ in texts.HELP_DIRECT_ENTRIES])
+    muc_spans = texts.help_spans(texts.HELP_MUC)
+    check('help: muc spans',
+          [texts.HELP_MUC[start:end]
+           for start, end in muc_spans]
+          == [command for command, _ in texts.HELP_MUC_ENTRIES])
+    all_spans = direct_spans + muc_spans
+    check('help: spans non-overlapping',
+          all(0 <= start < end for start, end in all_spans)
+          and all(direct_spans[index][1] <= direct_spans[index + 1][0]
+                  for index in range(len(direct_spans) - 1))
+          and all(muc_spans[index][1] <= muc_spans[index + 1][0]
+                  for index in range(len(muc_spans) - 1)))
+    check('help: no markup for normal text', texts.help_spans('list') == ())
+    check('help: both fit one chunk',
+          len(split_chunks(texts.HELP_DIRECT)) == 1
+          and len(split_chunks(texts.HELP_MUC)) == 1)
+
+    markup = build_markup(muc_spans)
+    check('bot: no empty markup', build_markup(()) is None)
+    check('bot: markup structure',
+          markup is not None
+          and markup.tag == '{%s}markup' % bot_module.MARKUP_NS
+          and len(markup) == len(muc_spans)
+          and markup[0].tag == '{%s}span' % bot_module.MARKUP_NS
+          and markup[0].get('start') == str(muc_spans[0][0])
+          and markup[0].get('end') == str(muc_spans[0][1])
+          and markup[0][0].tag == '{%s}strong' % bot_module.MARKUP_NS)
+    message = Message()
+    message['body'] = texts.HELP_MUC
+    attach_markup(message, muc_spans)
+    attached = message.xml.find('{%s}markup' % bot_module.MARKUP_NS)
+    check('bot: markup attached to message',
+          message['body'] == texts.HELP_MUC
+          and attached is not None
+          and len(attached) == len(muc_spans)
+          and '<strong' in str(message)
+          and 'urn:xmpp:markup:0' in str(message))
 
     class FakePresence:
 
