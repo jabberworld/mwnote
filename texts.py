@@ -2,6 +2,43 @@
 
 UNAUTHORIZED = 'Не авторизован'
 
+
+def _command_list_line(prefix, commands, suffix):
+    parts = [(prefix, False)]
+    last = len(commands) - 1
+    for index, command in enumerate(commands):
+        if index:
+            parts.append((' и ' if index == last else ', ', False))
+        parts.append((command, True))
+    parts.append((suffix, False))
+    return tuple(parts)
+
+
+def _render_lines(lines):
+    text_lines = []
+    spans = []
+    offset = 0
+    for parts in lines:
+        line = []
+        for part, bold in parts:
+            if bold and part:
+                spans.append((offset, offset + len(part)))
+            line.append(part)
+            offset += len(part)
+        text_lines.append(''.join(line))
+        offset += 1
+    return '\n'.join(text_lines), tuple(spans)
+
+
+def _help_lines(header, entries, footer_lines):
+    lines = [[(line, False)] for line in header.splitlines()]
+    for command, description in entries:
+        lines.append(((command, True),
+                      (' - %s' % description, False)))
+    lines.extend(footer_lines)
+    return lines
+
+
 HELP_DIRECT_HEADER = 'mwnote — заметки на MediaWiki.\nКоманды:'
 HELP_DIRECT_ENTRIES = (
     ('switch <страница>', 'выбрать или создать страницу'),
@@ -19,9 +56,13 @@ HELP_DIRECT_ENTRIES = (
     ('leave [комната]', 'выйти из конференции'),
     ('help', 'эта справка'),
 )
-HELP_DIRECT_FOOTER = (
-    'В конференции доступны только switch, +, list, list-full, -, '
-    'N = <текст>, N + <текст>, status и help.'
+HELP_DIRECT_COMMANDS = (
+    'switch', '+', 'list', 'list-full', '-', 'N = <текст>',
+    'N + <текст>', 'status', 'help',
+)
+HELP_DIRECT_FOOTER_LINES = (
+    _command_list_line(
+        'В конференции доступны только ', HELP_DIRECT_COMMANDS, '.'),
 )
 
 HELP_MUC_HEADER = 'В конференции доступны команды:'
@@ -37,39 +78,24 @@ HELP_MUC_ENTRIES = (
     ('status', 'показать текущую страницу и адрес MediaWiki'),
     ('help', 'эта справка'),
 )
-HELP_MUC_FOOTER = (
-    'Обращение: <ник бота>: <команда> или <ник бота>, <команда>.\n'
-    'Команды wiki, add, del, join и leave доступны только в личных '
-    'сообщениях.'
+HELP_MUC_FOOTER_LINES = (
+    (
+        ('Обращение: ', False),
+        ('<ник бота>: <команда>', True),
+        (' или ', False),
+        ('<ник бота>, <команда>', True),
+        ('.', False),
+    ),
+    _command_list_line(
+        'Команды ', ('wiki', 'add', 'del', 'join', 'leave'),
+        ' доступны только в личных сообщениях.'),
 )
 
 
-def _render_help(header, entries, footer):
-    lines = [header]
-    spans = []
-    offset = len(header) + 1
-    for command, description in entries:
-        line = '%s - %s' % (command, description)
-        spans.append((offset, offset + len(command)))
-        lines.append(line)
-        offset += len(line) + 1
-    if footer:
-        lines.append(footer)
-    return '\n'.join(lines), tuple(spans)
-
-
-HELP_DIRECT, HELP_DIRECT_SPANS = _render_help(
-    HELP_DIRECT_HEADER, HELP_DIRECT_ENTRIES, HELP_DIRECT_FOOTER)
-HELP_MUC, HELP_MUC_SPANS = _render_help(
-    HELP_MUC_HEADER, HELP_MUC_ENTRIES, HELP_MUC_FOOTER)
-
-
-def help_spans(text):
-    if text == HELP_DIRECT:
-        return HELP_DIRECT_SPANS
-    if text == HELP_MUC:
-        return HELP_MUC_SPANS
-    return ()
+HELP_DIRECT, HELP_DIRECT_SPANS = _render_lines(_help_lines(
+    HELP_DIRECT_HEADER, HELP_DIRECT_ENTRIES, HELP_DIRECT_FOOTER_LINES))
+HELP_MUC, HELP_MUC_SPANS = _render_lines(_help_lines(
+    HELP_MUC_HEADER, HELP_MUC_ENTRIES, HELP_MUC_FOOTER_LINES))
 
 ASK_ADMIN_ADD = 'Кого добавляем?'
 ASK_ADMIN_DEL = 'Кого удаляем? Отправьте номер или JID.'
@@ -134,8 +160,17 @@ NOTE_NONE_DELETE = 'На странице нет заметок для удал�
 NOTE_EMPTY = 'Текст заметки не может быть пустым.'
 
 UNKNOWN = 'Не понял команду. Отправьте help для справки.'
-MUC_ONLY = ('В конференции доступны только команды switch, +, list, '
-            'list-full, -, N = <текст>, N + <текст>, status и help.')
+MUC_ONLY, MUC_ONLY_SPANS = _render_lines((
+    _command_list_line(
+        'В конференции доступны только команды ',
+        HELP_DIRECT_COMMANDS, '.'),
+))
+MARKUP_SPANS = {
+    HELP_DIRECT: HELP_DIRECT_SPANS,
+    HELP_MUC: HELP_MUC_SPANS,
+    MUC_ONLY: MUC_ONLY_SPANS,
+}
+
 WIKI_ERROR = 'Ошибка MediaWiki: %s'
 INTERNAL_ERROR = 'Внутренняя ошибка. Подробности в логе.'
 CANCELLED = 'Отменено.'
@@ -143,3 +178,7 @@ INVALID_JID = 'Некорректный JID: %s'
 
 ASK_NOTE_ADD = 'Введите текст заметки:'
 LEAVE_BAD_NUMBER = 'Нет конференции с номером %d.'
+
+
+def markup_spans(text):
+    return MARKUP_SPANS.get(text, ())

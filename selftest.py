@@ -786,27 +786,50 @@ async def test_bot_helpers(tmp, cfg, storage, server):
           and 'switch <страница>' not in muc_lines
           and any(line.startswith('switch <страница> - ')
                   for line in muc_lines))
-    direct_spans = texts.help_spans(texts.HELP_DIRECT)
+    direct_spans = texts.markup_spans(texts.HELP_DIRECT)
+    expected_direct = (
+        [command for command, _ in texts.HELP_DIRECT_ENTRIES]
+        + list(texts.HELP_DIRECT_COMMANDS))
     check('help: direct spans',
           [texts.HELP_DIRECT[start:end]
-           for start, end in direct_spans]
-          == [command for command, _ in texts.HELP_DIRECT_ENTRIES])
-    muc_spans = texts.help_spans(texts.HELP_MUC)
+           for start, end in direct_spans] == expected_direct)
+    muc_spans = texts.markup_spans(texts.HELP_MUC)
+    expected_muc = (
+        [command for command, _ in texts.HELP_MUC_ENTRIES]
+        + ['<ник бота>: <команда>', '<ник бота>, <команда>',
+           'wiki', 'add', 'del', 'join', 'leave'])
     check('help: muc spans',
           [texts.HELP_MUC[start:end]
-           for start, end in muc_spans]
-          == [command for command, _ in texts.HELP_MUC_ENTRIES])
-    all_spans = direct_spans + muc_spans
+           for start, end in muc_spans] == expected_muc)
+    only_spans = texts.markup_spans(texts.MUC_ONLY)
+    check('help: muc-only spans',
+          [texts.MUC_ONLY[start:end]
+           for start, end in only_spans]
+          == list(texts.HELP_DIRECT_COMMANDS))
+    check('help: muc-only text',
+          texts.MUC_ONLY == (
+              'В конференции доступны только команды switch, +, list, '
+              'list-full, -, N = <текст>, N + <текст>, status и help.'),
+          texts.MUC_ONLY)
+    all_spans = direct_spans + muc_spans + only_spans
     check('help: spans non-overlapping',
           all(0 <= start < end for start, end in all_spans)
           and all(direct_spans[index][1] <= direct_spans[index + 1][0]
                   for index in range(len(direct_spans) - 1))
           and all(muc_spans[index][1] <= muc_spans[index + 1][0]
-                  for index in range(len(muc_spans) - 1)))
-    check('help: no markup for normal text', texts.help_spans('list') == ())
-    check('help: both fit one chunk',
+                  for index in range(len(muc_spans) - 1))
+          and all(only_spans[index][1] <= only_spans[index + 1][0]
+                  for index in range(len(only_spans) - 1)))
+    check('help: no markup for normal text',
+          texts.markup_spans('list') == ())
+    check('help: all fit one chunk',
           len(split_chunks(texts.HELP_DIRECT)) == 1
-          and len(split_chunks(texts.HELP_MUC)) == 1)
+          and len(split_chunks(texts.HELP_MUC)) == 1
+          and len(split_chunks(texts.MUC_ONLY)) == 1)
+    only_markup = build_markup(only_spans)
+    check('bot: muc-only markup',
+          only_markup is not None
+          and len(only_markup) == len(texts.HELP_DIRECT_COMMANDS))
 
     markup = build_markup(muc_spans)
     check('bot: no empty markup', build_markup(()) is None)

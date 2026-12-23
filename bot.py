@@ -286,7 +286,7 @@ class MwnoteBot(ClientXMPP):
 
     def _direct_reply(self, msg, text):
         chunks = split_chunks(text)
-        spans = texts.help_spans(text) if len(chunks) == 1 else ()
+        spans = texts.markup_spans(text) if len(chunks) == 1 else ()
         for index, chunk in enumerate(chunks):
             if index == 0:
                 reply = msg.reply()
@@ -303,7 +303,7 @@ class MwnoteBot(ClientXMPP):
 
     def _send_groupchat(self, room, text):
         chunks = split_chunks(text)
-        spans = texts.help_spans(text) if len(chunks) == 1 else ()
+        spans = texts.markup_spans(text) if len(chunks) == 1 else ()
         for chunk in chunks:
             reply = self.make_message(mto=room, mtype='groupchat')
             reply['body'] = chunk
